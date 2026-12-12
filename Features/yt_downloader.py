@@ -551,18 +551,19 @@ def run_streaming(command, cwd, on_line=None, cancel_event=None):
 
 
 PLAYER_CLIENT_ATTEMPTS = (
-    "default,web_embedded",
-    "default,-tv_downgraded,web_embedded",
-    "default,-tv_downgraded,-tv",
+    ("default,web_embedded", True),
+    ("default,-tv_downgraded,web_embedded", True),
+    ("default,-tv_downgraded,-tv", True),
+    ("default,-tv_downgraded,-tv", False),
 )
 RELOAD_RETRY_DELAY = 3
-RELOAD_MESSAGE = "page needs to be reloaded"
+RELOAD_MESSAGES = ("page needs to be reloaded", "requested format is not available")
 
 
 def is_reload_error(error_text, output_lines=()):
     haystack = " ".join([error_text or "", *(output_lines or ())]).lower()
 
-    return RELOAD_MESSAGE in haystack
+    return any(message in haystack for message in RELOAD_MESSAGES)
 
 
 def download_video(video, output_directory, output_template, script_directory, ffmpeg_path, capture=False, sleep_arguments=None, on_line=None, cancel_event=None):
@@ -578,7 +579,7 @@ def download_video(video, output_directory, output_template, script_directory, f
 
     images_before = list_image_files(output_directory)
 
-    def run_attempt(clients):
+    def run_attempt(clients, with_cookies):
         command = [
             *yt_dlp_command(),
             "--extractor-args",          f"youtube:player_client={clients}",
@@ -599,7 +600,7 @@ def download_video(video, output_directory, output_template, script_directory, f
             *(sleep_arguments if sleep_arguments is not None else DEFAULT_SLEEP_ARGUMENTS),
             "--output",                  output_path,
             "--exec",                    post_download_command,
-            *common_arguments(),
+            *(common_arguments() if with_cookies else deno_arguments()),
             video["url"],
         ]
 
@@ -633,13 +634,15 @@ def download_video(video, output_directory, output_template, script_directory, f
 
     return_code, error_text, output_lines = None, None, []
 
-    for attempt, clients in enumerate(PLAYER_CLIENT_ATTEMPTS):
-        return_code, error_text, output_lines = run_attempt(clients)
+    attempts = [a for a in PLAYER_CLIENT_ATTEMPTS if a[1] or cookies_arguments()]
+
+    for attempt, (clients, with_cookies) in enumerate(attempts):
+        return_code, error_text, output_lines = run_attempt(clients, with_cookies)
 
         if return_code == 0 or return_code == CANCELLED_RETURN_CODE:
             break
 
-        if not is_reload_error(error_text, output_lines) or attempt == len(PLAYER_CLIENT_ATTEMPTS) - 1:
+        if not is_reload_error(error_text, output_lines) or attempt == len(attempts) - 1:
             break
 
         if cancel_event is not None and cancel_event.wait(RELOAD_RETRY_DELAY):

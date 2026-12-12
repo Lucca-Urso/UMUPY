@@ -660,24 +660,36 @@ def reload_failure(command):
 def test_is_reload_error():
     assert yt_downloader.is_reload_error(RELOAD)
     assert yt_downloader.is_reload_error(None, ["x", RELOAD])
+    assert yt_downloader.is_reload_error("ERROR: Requested format is not available. Use --list-formats")
     assert not yt_downloader.is_reload_error("ERROR: other")
     assert not yt_downloader.is_reload_error(None)
 
 
+def clients_and_cookies(calls):
+    return [
+        (c["command"][c["command"].index("--extractor-args") + 1], "--cookies" in c["command"])
+        for c in calls
+    ]
+
+
 def test_download_video_retries_reload_error_with_other_clients(fake_run, tmp_path, monkeypatch):
     monkeypatch.setattr(yt_downloader.time, "sleep", lambda _: None)
-    fake_run.queue(reload_failure, reload_failure)
+    monkeypatch.setattr(yt_downloader, "cookies_arguments", lambda: ["--cookies", "/c.txt"])
+    fake_run.queue(reload_failure, reload_failure, reload_failure)
 
     result = yt_downloader.download_video(VIDEO, str(tmp_path), "%(title)s.%(ext)s", "/dir", "/bin/ffmpeg", capture=True)
 
-    clients = [c["command"][c["command"].index("--extractor-args") + 1] for c in fake_run.calls]
     assert result == (0, None)
-    assert clients == [f"youtube:player_client={c}" for c in yt_downloader.PLAYER_CLIENT_ATTEMPTS]
+    assert clients_and_cookies(fake_run.calls) == [
+        (f"youtube:player_client={clients}", cookies) for clients, cookies in yt_downloader.PLAYER_CLIENT_ATTEMPTS
+    ]
+    assert clients_and_cookies(fake_run.calls)[-1][1] is False
 
 
-def test_download_video_gives_up_after_last_client(fake_run, tmp_path, monkeypatch):
+def test_download_video_without_cookies_skips_the_cookieless_retry(fake_run, tmp_path, monkeypatch):
     monkeypatch.setattr(yt_downloader.time, "sleep", lambda _: None)
-    fake_run.queue(reload_failure, reload_failure, reload_failure)
+    monkeypatch.setattr(yt_downloader, "cookies_arguments", lambda: [])
+    fake_run.queue(reload_failure, reload_failure, reload_failure, reload_failure)
 
     code, error = yt_downloader.download_video(VIDEO, str(tmp_path), "%(title)s.%(ext)s", "/dir", "/bin/ffmpeg", capture=True)
 
