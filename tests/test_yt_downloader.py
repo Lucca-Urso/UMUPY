@@ -648,3 +648,66 @@ def test_remove_partial_downloads_uses_destinations_from_output(tmp_path):
     assert sorted(os.listdir(tmp_path)) == ["Neighbour Finished.mp3", "Old.mp3"]
     yt_downloader.remove_partial_downloads(str(tmp_path), None, [])
     assert len(os.listdir(tmp_path)) == 2
+
+
+RELOAD = "ERROR: [youtube] vid1: The page needs to be reloaded."
+
+
+def reload_failure(command):
+    return type("R", (), {"returncode": 1, "stdout": "", "stderr": RELOAD})()
+
+
+def test_is_reload_error():
+    assert yt_downloader.is_reload_error(RELOAD)
+    assert yt_downloader.is_reload_error(None, ["x", RELOAD])
+    assert not yt_downloader.is_reload_error("ERROR: other")
+    assert not yt_downloader.is_reload_error(None)
+
+
+def test_download_video_retries_reload_error_with_other_clients(fake_run, tmp_path, monkeypatch):
+    monkeypatch.setattr(yt_downloader.time, "sleep", lambda _: None)
+    fake_run.queue(reload_failure, reload_failure)
+
+    result = yt_downloader.download_video(VIDEO, str(tmp_path), "%(title)s.%(ext)s", "/dir", "/bin/ffmpeg", capture=True)
+
+    clients = [c["command"][c["command"].index("--extractor-args") + 1] for c in fake_run.calls]
+    assert result == (0, None)
+    assert clients == [f"youtube:player_client={c}" for c in yt_downloader.PLAYER_CLIENT_ATTEMPTS]
+
+
+def test_download_video_gives_up_after_last_client(fake_run, tmp_path, monkeypatch):
+    monkeypatch.setattr(yt_downloader.time, "sleep", lambda _: None)
+    fake_run.queue(reload_failure, reload_failure, reload_failure)
+
+    code, error = yt_downloader.download_video(VIDEO, str(tmp_path), "%(title)s.%(ext)s", "/dir", "/bin/ffmpeg", capture=True)
+
+    assert code == 1
+    assert "needs to be reloaded" in error
+    assert len(fake_run.calls) == 3
+
+
+def test_download_video_does_not_retry_other_errors(fake_run, tmp_path):
+    fake_run.queue(lambda c: type("R", (), {"returncode": 1, "stdout": "", "stderr": "ERROR: Video unavailable"})())
+
+    yt_downloader.download_video(VIDEO, str(tmp_path), "%(title)s.%(ext)s", "/dir", "/bin/ffmpeg", capture=True)
+
+    assert len(fake_run.calls) == 1
+
+
+def test_download_video_reload_retry_stops_when_cancelled(tmp_path, monkeypatch):
+    class Event:
+        def is_set(self):
+            return False
+
+        def wait(self, timeout):
+            return True
+
+    calls = []
+    monkeypatch.setattr(yt_downloader, "run_streaming", lambda *a: (calls.append(1), (1, [RELOAD]))[1])
+
+    code, error = yt_downloader.download_video(
+        VIDEO, str(tmp_path), "%(title)s.%(ext)s", "/dir", "/bin/ffmpeg", on_line=lambda line: None, cancel_event=Event()
+    )
+
+    assert code == 1
+    assert len(calls) == 1

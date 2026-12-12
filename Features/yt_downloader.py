@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from datetime import date
 
 
@@ -549,6 +550,21 @@ def run_streaming(command, cwd, on_line=None, cancel_event=None):
     return (CANCELLED_RETURN_CODE if cancelled else process.returncode), lines
 
 
+PLAYER_CLIENT_ATTEMPTS = (
+    "default,web_embedded",
+    "default,-tv_downgraded,web_embedded",
+    "web_embedded,mweb,android_vr",
+)
+RELOAD_RETRY_DELAY = 3
+RELOAD_MESSAGE = "page needs to be reloaded"
+
+
+def is_reload_error(error_text, output_lines=()):
+    haystack = " ".join([error_text or "", *(output_lines or ())]).lower()
+
+    return RELOAD_MESSAGE in haystack
+
+
 def download_video(video, output_directory, output_template, script_directory, ffmpeg_path, capture=False, sleep_arguments=None, on_line=None, cancel_event=None):
     output_path = os.path.join(output_directory, output_template)
     fix_artwork_script = get_fix_artwork_script()
@@ -562,55 +578,75 @@ def download_video(video, output_directory, output_template, script_directory, f
 
     images_before = list_image_files(output_directory)
 
-    command = [
-        *yt_dlp_command(),
-        "--extractor-args",          "youtube:player_client=default,web_embedded",
-        "--format",                  "bestaudio[ext=m4a]/bestaudio/best",
-        "--extract-audio",
-        "--audio-format",            "mp3",
-        "--audio-quality",           "0",
-        "--ffmpeg-location",         ffmpeg_path,
-        "--write-thumbnail",
-        "--convert-thumbnails",      "jpg",
-        "--embed-metadata",
-        "--no-write-playlist-metafiles",
-        "--no-abort-on-error",
-        "--retries",                 "10",
-        "--fragment-retries",        "10",
-        "--concurrent-fragments",    "3",
-        "--http-chunk-size",         "10M",
-        *(sleep_arguments if sleep_arguments is not None else DEFAULT_SLEEP_ARGUMENTS),
-        "--output",                  output_path,
-        "--exec",                    post_download_command,
-        *common_arguments(),
-        video["url"],
-    ]
+    def run_attempt(clients):
+        command = [
+            *yt_dlp_command(),
+            "--extractor-args",          f"youtube:player_client={clients}",
+            "--format",                  "bestaudio[ext=m4a]/bestaudio/best",
+            "--extract-audio",
+            "--audio-format",            "mp3",
+            "--audio-quality",           "0",
+            "--ffmpeg-location",         ffmpeg_path,
+            "--write-thumbnail",
+            "--convert-thumbnails",      "jpg",
+            "--embed-metadata",
+            "--no-write-playlist-metafiles",
+            "--no-abort-on-error",
+            "--retries",                 "10",
+            "--fragment-retries",        "10",
+            "--concurrent-fragments",    "3",
+            "--http-chunk-size",         "10M",
+            *(sleep_arguments if sleep_arguments is not None else DEFAULT_SLEEP_ARGUMENTS),
+            "--output",                  output_path,
+            "--exec",                    post_download_command,
+            *common_arguments(),
+            video["url"],
+        ]
 
-    output_lines = []
+        output_lines = []
 
-    if on_line is not None or cancel_event is not None:
-        return_code, output_lines = run_streaming(command, script_directory, on_line, cancel_event)
-        error_text = None
+        if on_line is not None or cancel_event is not None:
+            return_code, output_lines = run_streaming(command, script_directory, on_line, cancel_event)
+            error_text = None
 
-        if return_code == CANCELLED_RETURN_CODE:
-            error_text = "Cancelled"
-        elif return_code != 0:
-            error_lines = [line for line in output_lines if "ERROR" in line] or output_lines[-3:]
-            error_text = " | ".join(line.strip() for line in error_lines[-3:]) if error_lines else f"yt-dlp exited with code {return_code}"
-    elif capture:
-        process_result = subprocess.run(
-            command, cwd=script_directory, capture_output=True, text=True, encoding="utf-8", errors="replace"
-        )
-        return_code = process_result.returncode
-        error_text = None
+            if return_code == CANCELLED_RETURN_CODE:
+                error_text = "Cancelled"
+            elif return_code != 0:
+                error_lines = [line for line in output_lines if "ERROR" in line] or output_lines[-3:]
+                error_text = " | ".join(line.strip() for line in error_lines[-3:]) if error_lines else f"yt-dlp exited with code {return_code}"
+        elif capture:
+            process_result = subprocess.run(
+                command, cwd=script_directory, capture_output=True, text=True, encoding="utf-8", errors="replace"
+            )
+            return_code = process_result.returncode
+            error_text = None
 
-        if return_code != 0:
-            stderr_lines = (process_result.stderr or "").strip().splitlines()
-            error_lines = [line for line in stderr_lines if "ERROR" in line] or stderr_lines[-3:]
-            error_text = " | ".join(error_lines[-3:]) if error_lines else f"yt-dlp exited with code {return_code}"
-    else:
-        return_code = subprocess.run(command, cwd=script_directory).returncode
-        error_text = None
+            if return_code != 0:
+                stderr_lines = (process_result.stderr or "").strip().splitlines()
+                error_lines = [line for line in stderr_lines if "ERROR" in line] or stderr_lines[-3:]
+                error_text = " | ".join(error_lines[-3:]) if error_lines else f"yt-dlp exited with code {return_code}"
+        else:
+            return_code = subprocess.run(command, cwd=script_directory).returncode
+            error_text = None
+
+        return return_code, error_text, output_lines
+
+    return_code, error_text, output_lines = None, None, []
+
+    for attempt, clients in enumerate(PLAYER_CLIENT_ATTEMPTS):
+        return_code, error_text, output_lines = run_attempt(clients)
+
+        if return_code == 0 or return_code == CANCELLED_RETURN_CODE:
+            break
+
+        if not is_reload_error(error_text, output_lines) or attempt == len(PLAYER_CLIENT_ATTEMPTS) - 1:
+            break
+
+        if cancel_event is not None and cancel_event.wait(RELOAD_RETRY_DELAY):
+            break
+
+        if cancel_event is None:
+            time.sleep(RELOAD_RETRY_DELAY)
 
     if return_code != 0:
         remove_residual_thumbnails(output_directory, images_before, video.get("title"))
