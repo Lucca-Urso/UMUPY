@@ -553,7 +553,7 @@ def run_streaming(command, cwd, on_line=None, cancel_event=None):
 PLAYER_CLIENT_ATTEMPTS = (
     "default,web_embedded",
     "default,-tv_downgraded,web_embedded",
-    "web_embedded,mweb,android_vr",
+    "default,-tv_downgraded,-tv",
 )
 RELOAD_RETRY_DELAY = 3
 RELOAD_MESSAGE = "page needs to be reloaded"
