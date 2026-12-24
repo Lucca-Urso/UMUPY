@@ -58,28 +58,60 @@ def bundled_binary_directories():
     return directories
 
 
-def find_ffmpeg():
-    ffmpeg_binary = "ffmpeg.exe" if platform.system() == "Windows" else "ffmpeg"
+def common_tool_directories():
+    home = os.path.expanduser("~")
+
+    if platform.system() == "Windows":
+        local = os.environ.get("LOCALAPPDATA", "")
+        directories = [
+            os.path.join(home, ".deno", "bin"),
+            os.path.join(local, "Microsoft", "WinGet", "Links"),
+            os.path.join(home, "scoop", "shims"),
+            os.path.join(os.environ.get("ProgramData", ""), "chocolatey", "bin"),
+        ]
+    else:
+        directories = [
+            os.path.join(os.environ.get("DENO_INSTALL", os.path.join(home, ".deno")), "bin"),
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/opt/local/bin",
+            os.path.join(home, ".local", "bin"),
+            os.path.join(home, ".cargo", "bin"),
+            "/usr/bin",
+        ]
+
+    return [directory for directory in directories if directory]
+
+
+def find_executable(name):
+    binary = name + ".exe" if platform.system() == "Windows" else name
 
     for directory in bundled_binary_directories():
-        local_ffmpeg_path = os.path.join(directory, ffmpeg_binary)
-
-        if os.path.isfile(local_ffmpeg_path):
-            return local_ffmpeg_path
-
-    return shutil.which(ffmpeg_binary)
-
-
-def find_deno():
-    deno_binary = "deno.exe" if platform.system() == "Windows" else "deno"
-
-    for directory in bundled_binary_directories():
-        local_path = os.path.join(directory, deno_binary)
+        local_path = os.path.join(directory, binary)
 
         if os.path.isfile(local_path):
             return local_path
 
-    return shutil.which(deno_binary)
+    found = shutil.which(binary)
+
+    if found:
+        return found
+
+    for directory in common_tool_directories():
+        candidate = os.path.join(directory, binary)
+
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+
+    return None
+
+
+def find_ffmpeg():
+    return find_executable("ffmpeg")
+
+
+def find_deno():
+    return find_executable("deno")
 
 
 def find_cookies():

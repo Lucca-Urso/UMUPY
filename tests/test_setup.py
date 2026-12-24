@@ -59,6 +59,7 @@ def test_bundled_binaries_take_precedence(project_dir, monkeypatch, tmp_path):
     assert yt_downloader.bundled_binary_directories()[-1].endswith("bin")
 
     monkeypatch.setattr(yt_downloader, "bundled_binary_directories", lambda: [str(tmp_path / "empty")])
+    monkeypatch.setattr(yt_downloader, "common_tool_directories", lambda: [])
     assert yt_downloader.find_ffmpeg() is None
     assert yt_downloader.find_deno() is None
     assert yt_downloader.deno_arguments() == []

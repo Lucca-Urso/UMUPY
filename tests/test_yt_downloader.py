@@ -35,6 +35,7 @@ def test_project_directory_not_frozen(monkeypatch):
 @pytest.fixture
 def only_dependencies_directory(project_dir, monkeypatch):
     monkeypatch.setattr(yt_downloader, "bundled_binary_directories", lambda: [str(project_dir / "Dependencies")])
+    monkeypatch.setattr(yt_downloader, "common_tool_directories", lambda: [])
 
 
 def test_find_ffmpeg_uses_path_when_nothing_is_bundled(monkeypatch, only_dependencies_directory):
@@ -723,3 +724,39 @@ def test_download_video_reload_retry_stops_when_cancelled(tmp_path, monkeypatch)
 
     assert code == 1
     assert len(calls) == 1
+
+
+def test_find_executable_falls_back_to_common_directories(monkeypatch, tmp_path, only_dependencies_directory):
+    tool_directory = tmp_path / "usr_local_bin"
+    tool_directory.mkdir()
+    deno = tool_directory / "deno"
+    deno.write_bytes(b"")
+    deno.chmod(0o755)
+    (tool_directory / "ffmpeg").write_bytes(b"")
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    monkeypatch.setattr(yt_downloader, "common_tool_directories", lambda: ["", str(tmp_path / "none"), str(tool_directory)])
+
+    assert yt_downloader.find_deno() == str(deno)
+    assert yt_downloader.find_ffmpeg() is None
+    assert yt_downloader.deno_arguments() == ["--js-runtimes", f"deno:{deno}"]
+
+
+def test_common_tool_directories_per_platform(monkeypatch, tmp_path):
+    monkeypatch.setattr(os.path, "expanduser", lambda _: str(tmp_path))
+    monkeypatch.delenv("DENO_INSTALL", raising=False)
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    mac = yt_downloader.common_tool_directories()
+
+    assert str(tmp_path / ".deno" / "bin") in mac
+    assert "/usr/local/bin" in mac and "/opt/homebrew/bin" in mac
+
+    monkeypatch.setenv("DENO_INSTALL", str(tmp_path / "custom"))
+    assert yt_downloader.common_tool_directories()[0] == str(tmp_path / "custom" / "bin")
+
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    windows = yt_downloader.common_tool_directories()
+
+    assert str(tmp_path / ".deno" / "bin") in windows
+    assert str(tmp_path / "local" / "Microsoft" / "WinGet" / "Links") in windows
